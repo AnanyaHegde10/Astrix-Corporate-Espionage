@@ -25,6 +25,9 @@ def get_dashboard_overview(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, A
         flagged_emails = conn.execute(
             "SELECT COUNT(*) FROM normalized_events WHERE is_flagged = 1 AND source_type = 'email'"
         ).fetchone()[0]
+        impersonation_attempts = conn.execute(
+            "SELECT COUNT(*) FROM normalized_events WHERE source_type = 'email' AND impersonation_score >= 0.45"
+        ).fetchone()[0]
         high_risk_users_rows = conn.execute(
             """
             SELECT DISTINCT employee FROM normalized_events
@@ -94,6 +97,7 @@ def get_dashboard_overview(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, A
             "active_alerts": active_alerts,
             "high_risk_users": len(high_risk_users_rows),
             "flagged_emails": flagged_emails,
+            "impersonation_attempts": impersonation_attempts,
             "leaked_files": len(leaked_files_rows),
             "total_events": total_events,
             "evidence_files": evidence_count,
@@ -277,10 +281,44 @@ def export_case_markdown(case_id: str, db_path: Path | str = DEFAULT_DB_PATH) ->
             f"- **[{ev['timestamp']}] {ev['source_type'].upper()} | {ev['severity']} ({ev['composite_score']})** — "
             f"`{ev['employee']}` `{ev['action']}` status=`{ev['status']}` "
             f"asset=`{ev.get('asset_name') or '-'}` dest=`{ev.get('external_domain') or '-'}` "
-            f"(Rule={ev['rule_score']}, ML={ev['ml_score']}, NLP={ev['nlp_score']})"
+            f"(Rule={ev['rule_score']}, ML={ev['ml_score']}, NLP={ev['nlp_score']}, Imp={ev.get('impersonation_score', 0.0)} [{ev.get('impersonation_type', 'NONE')}])"
         )
 
     return "\n".join(lines) + "\n"
+
+
+def get_email_impersonation_report(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, Any]:
+    """Return suspicious email & impersonation diagnostics across all ingested email events."""
+    with db_session(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM normalized_events
+            WHERE source_type = 'email'
+            ORDER BY impersonation_score DESC, composite_score DESC, timestamp DESC
+            """
+        ).fetchall()
+    emails = [row_to_dict(r) for r in rows if r is not None]
+
+    suspicious = [e for e in emails if e.get("is_flagged") or e.get("impersonation_score", 0) >= 0.25]
+    impersonations = [e for e in emails if e.get("impersonation_score", 0) >= 0.45]
+    auth_failures = [
+        e for e in emails if "fail" in (e.get("email_auth_results") or "").lower()
+    ]
+    vip_spoofs = [
+        e for e in emails
+        if e.get("impersonation_type") in ("VIP_EXEC_IMPERSONATION", "DISPLAY_NAME_SPOOF")
+    ]
+
+    return {
+        "summary": {
+            "total_emails": len(emails),
+            "suspicious_emails": len(suspicious),
+            "impersonation_attempts": len(impersonations),
+            "auth_failures": len(auth_failures),
+            "vip_spoofs": len(vip_spoofs),
+        },
+        "emails": emails,
+    }
 
 
 def _pdf_escape(text: str) -> str:

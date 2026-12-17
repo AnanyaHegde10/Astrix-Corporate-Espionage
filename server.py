@@ -14,14 +14,16 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .db import DEFAULT_DB_PATH, init_db, reset_db
+from .email_impersonation import analyze_email_impersonation
 from .part1_ingestion import ingest_file, list_evidence, verify_all_evidence
-from .part2_detection import enqueue_detection_job, get_job_status, run_detection_sync
+from .part2_detection import _score_nlp_text, enqueue_detection_job, get_job_status, run_detection_sync
 from .part3_correlation import get_case_detail, list_cases
 from .part4_reporting import (
     export_case_json,
     export_case_markdown,
     export_case_pdf,
     get_dashboard_overview,
+    get_email_impersonation_report,
     query_events,
 )
 from .sample_data import (
@@ -142,6 +144,10 @@ class ThreatPlatformHandler(BaseHTTPRequestHandler):
 
         if path == "/api/cases":
             self._send_json(HTTPStatus.OK, {"cases": list_cases(db_path=self.db_path)})
+            return
+
+        if path == "/api/emails/suspicious":
+            self._send_json(HTTPStatus.OK, get_email_impersonation_report(db_path=self.db_path))
             return
 
         if path.startswith("/api/jobs/"):
@@ -309,6 +315,63 @@ class ThreatPlatformHandler(BaseHTTPRequestHandler):
         if path == "/api/detect/run":
             job = enqueue_detection_job(db_path=self.db_path)
             self._send_json(HTTPStatus.ACCEPTED, job)
+            return
+
+        if path == "/api/emails/analyze":
+            raw_body = self._read_body()
+            try:
+                payload = json.loads(raw_body.decode("utf-8") or "{}")
+            except json.JSONDecodeError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
+                return
+
+            email_record = {
+                "source_type": "email",
+                "sender": payload.get("sender", ""),
+                "display_name": payload.get("display_name", ""),
+                "reply_to": payload.get("reply_to", ""),
+                "auth_results": payload.get("auth_results", ""),
+                "recipients": payload.get("recipients", ""),
+                "subject": payload.get("subject", ""),
+                "body": payload.get("body", ""),
+                "url_or_path": payload.get("url", ""),
+                "asset_name": payload.get("attachment", ""),
+                "action": payload.get("action", "email_received"),
+                "status": "delivered",
+            }
+            imp = analyze_email_impersonation(email_record)
+            nlp_score, nlp_reasons = _score_nlp_text(
+                {
+                    "email_subject": email_record["subject"],
+                    "email_body": email_record["body"],
+                    "url_or_path": email_record["url_or_path"],
+                    "asset_name": email_record["asset_name"],
+                    "email_recipients": email_record["recipients"],
+                }
+            )
+            combined_risk = round(min(1.0, max(imp["impersonation_score"], nlp_score) * 0.65 + (0.5 * imp["impersonation_score"] + 0.5 * nlp_score) * 0.35), 3)
+
+            saved_job = None
+            if payload.get("save"):
+                ingest_file(
+                    filename="adhoc_email_check.json",
+                    raw_bytes=json.dumps([email_record]).encode("utf-8"),
+                    source_type="email",
+                    actor="email_analyzer",
+                    db_path=self.db_path,
+                )
+                saved_job = run_detection_sync(db_path=self.db_path)
+
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    **imp,
+                    "nlp_score": nlp_score,
+                    "nlp_reasons": nlp_reasons,
+                    "combined_email_risk": combined_risk,
+                    "saved_job": saved_job,
+                },
+            )
             return
 
         if path == "/api/reset":

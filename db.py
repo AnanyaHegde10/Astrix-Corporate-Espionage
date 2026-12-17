@@ -90,17 +90,24 @@ def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> None:
                 email_subject TEXT,
                 email_body TEXT,
                 email_recipients TEXT,
+                email_sender TEXT,
+                email_display_name TEXT,
+                email_reply_to TEXT,
+                email_auth_results TEXT,
                 url_or_path TEXT,
                 raw_json TEXT NOT NULL,
                 rule_score REAL NOT NULL DEFAULT 0.0,
                 ml_score REAL NOT NULL DEFAULT 0.0,
                 nlp_score REAL NOT NULL DEFAULT 0.0,
+                impersonation_score REAL NOT NULL DEFAULT 0.0,
+                impersonation_type TEXT NOT NULL DEFAULT 'NONE',
                 composite_score REAL NOT NULL DEFAULT 0.0,
                 severity TEXT NOT NULL DEFAULT 'INFO',
                 is_flagged INTEGER NOT NULL DEFAULT 0,
                 rule_triggers_json TEXT NOT NULL DEFAULT '[]',
                 ml_reasons_json TEXT NOT NULL DEFAULT '[]',
                 nlp_reasons_json TEXT NOT NULL DEFAULT '[]',
+                impersonation_reasons_json TEXT NOT NULL DEFAULT '[]',
                 case_id TEXT,
                 FOREIGN KEY (evidence_id) REFERENCES evidence_files(id) ON DELETE CASCADE
             );
@@ -143,6 +150,24 @@ def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> None:
             );
             """
         )
+
+        # Forward-compatible schema migration for existing DB files
+        existing_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(normalized_events)").fetchall()
+        }
+        migrations = [
+            ("email_sender", "TEXT"),
+            ("email_display_name", "TEXT"),
+            ("email_reply_to", "TEXT"),
+            ("email_auth_results", "TEXT"),
+            ("impersonation_score", "REAL NOT NULL DEFAULT 0.0"),
+            ("impersonation_type", "TEXT NOT NULL DEFAULT 'NONE'"),
+            ("impersonation_reasons_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE normalized_events ADD COLUMN {col_name} {col_def}")
 
 
 def reset_db(db_path: Path | str = DEFAULT_DB_PATH) -> None:

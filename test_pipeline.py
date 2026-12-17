@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.db import db_session, init_db
+from app.email_impersonation import analyze_email_impersonation
 from app.part1_ingestion import compute_sha256, ingest_file, verify_all_evidence
 from app.part2_detection import enqueue_detection_job, get_job_status, run_detection_sync
 from app.part3_correlation import get_case_detail, list_cases
@@ -195,9 +196,89 @@ class ThreatPlatformTests(unittest.TestCase):
                 mp_res = json.loads(mpresp.read().decode("utf-8"))
                 self.assertEqual(mp_res["ingested"][0]["filename"], "custom_dlp.csv")
                 self.assertEqual(mp_res["job"]["status"], "COMPLETED")
+
+            # 5. Verify Email & Impersonation endpoints (/api/emails/analyze & /api/emails/suspicious)
+            analyze_payload = json.dumps(
+                {
+                    "sender": "Sarah Jenkins (CEO) <sarah.jenkins@c0mpany-corp.com>",
+                    "display_name": "Sarah Jenkins (CEO)",
+                    "reply_to": "ceo.urgent99@proton.me",
+                    "auth_results": "spf=fail; dkim=none; dmarc=fail",
+                    "recipients": "d.park@company.internal",
+                    "subject": "Urgent Wire Transfer",
+                    "body": "Keep this discreet and send the wire transfer immediately.",
+                    "attachment": "wire_instructions.html",
+                    "save": True,
+                }
+            ).encode("utf-8")
+            an_req = urllib.request.Request(
+                f"{base}/api/emails/analyze",
+                data=analyze_payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(an_req) as aresp:
+                self.assertEqual(aresp.status, 200)
+                ares = json.loads(aresp.read().decode("utf-8"))
+                self.assertEqual(ares["verdict"], "IMPERSONATION_DETECTED")
+                self.assertGreaterEqual(ares["impersonation_score"], 0.8)
+                self.assertIn("VIP_EXEC_IMPERSONATION", ares["impersonation_types"])
+                self.assertIn("REPLY_TO_MISMATCH", ares["impersonation_types"])
+                self.assertIn("AUTH_FAILURE", ares["impersonation_types"])
+
+            with urllib.request.urlopen(f"{base}/api/emails/suspicious") as sresp:
+                self.assertEqual(sresp.status, 200)
+                sdata = json.loads(sresp.read().decode("utf-8"))
+                self.assertGreaterEqual(sdata["summary"]["impersonation_attempts"], 3)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_checkpoint2_impersonation_and_eml_ingestion(self) -> None:
+        # 1. Unicode homoglyph + VIP spoof check (Cyrillic 'а' in compаny.internal)
+        homo_res = analyze_email_impersonation(
+            {
+                "sender": "David Alvarez <david.alvarez@comp\u0430ny.internal>",
+                "display_name": "David Alvarez (CFO)",
+                "reply_to": "finance-audit@gmx.com",
+                "auth_results": "spf=softfail; dkim=fail; dmarc=fail",
+                "subject": "Urgent Bank Account Routing Change",
+                "body": "Please update SWIFT routing number immediately.",
+            }
+        )
+        self.assertEqual(homo_res["verdict"], "IMPERSONATION_DETECTED")
+        self.assertIn("HOMOGLYPH_SPOOF", homo_res["impersonation_types"])
+        self.assertIn("VIP_EXEC_IMPERSONATION", homo_res["impersonation_types"])
+
+        # 2. Clean internal email stays BENIGN
+        clean_res = analyze_email_impersonation(
+            {
+                "sender": "Ananya Patel <a.patel@company.internal>",
+                "display_name": "Ananya Patel",
+                "reply_to": "a.patel@company.internal",
+                "auth_results": "spf=pass; dkim=pass; dmarc=pass",
+                "subject": "Sprint planning agenda",
+                "body": "See you at 2pm.",
+            }
+        )
+        self.assertEqual(clean_res["verdict"], "BENIGN")
+        self.assertEqual(clean_res["impersonation_score"], 0.0)
+
+        # 3. Raw .eml file ingestion & detection
+        eml_bytes = (
+            b"Date: Wed, 16 Dec 2026 23:40:00 +0000\r\n"
+            b"From: IT Helpdesk <support@company-secure.com>\r\n"
+            b"Reply-To: harvest@mailinator.com\r\n"
+            b"To: e.chen@company.internal\r\n"
+            b"Authentication-Results: spf=fail; dkim=fail; dmarc=fail\r\n"
+            b"Subject: URGENT: Verify your corporate password\r\n\r\n"
+            b"Your account is suspended. Click http://185.220.101.44/login-reset\r\n"
+        )
+        ing = ingest_file("phish_sample.eml", eml_bytes, db_path=self.db_path)
+        self.assertEqual(ing["source_type"], "email")
+        self.assertEqual(ing["file_format"], "eml")
+        det = run_detection_sync(db_path=self.db_path)
+        self.assertEqual(det["flagged_events"], 1)
 
 
 if __name__ == "__main__":

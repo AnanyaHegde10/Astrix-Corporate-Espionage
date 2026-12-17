@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from .db import DEFAULT_DB_PATH, db_session, row_to_dict
+from .email_impersonation import analyze_email_impersonation
 from .part1_ingestion import utc_now_iso
 
 _WORKER_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="detect-worker")
@@ -368,6 +369,14 @@ def run_detection_sync(job_id: str | None = None, db_path: Path | str = DEFAULT_
 
         ml_results = _score_ml_behavioral_anomalies(events)
 
+        # Build known internal employee directory for dynamic display-name spoof detection
+        known_employees: dict[str, str] = {}
+        for ev in events:
+            emp = (ev.get("employee") or "").strip().lower()
+            if emp and emp != "unknown_user" and "@" not in emp:
+                readable = emp.replace(".", " ").replace("_", " ")
+                known_employees[readable] = f"{emp}@company.internal"
+
         updates = []
         flagged_count = 0
         for ev in events:
@@ -376,12 +385,23 @@ def run_detection_sync(job_id: str | None = None, db_path: Path | str = DEFAULT_
             m_score, m_reasons = ml_results.get(eid, (0.0, []))
             n_score, n_reasons = _score_nlp_text(ev)
 
+            if ev["source_type"] == "email":
+                imp = analyze_email_impersonation(ev, known_employees=known_employees)
+                imp_score = imp["impersonation_score"]
+                imp_type = imp["impersonation_type"]
+                imp_reasons = imp["impersonation_reasons"]
+            else:
+                imp_score = 0.0
+                imp_type = "NONE"
+                imp_reasons = []
+
             # Composite score: emphasize highest-confidence signal while boosting multi-signal agreement
-            max_sig = max(r_score, m_score, n_score)
-            weighted = 0.45 * r_score + 0.30 * m_score + 0.25 * n_score
-            composite = round(min(1.0, 0.55 * max_sig + 0.45 * weighted + (0.08 if (r_score >= 0.4 and (m_score >= 0.45 or n_score >= 0.45)) else 0.0)), 3)
+            max_sig = max(r_score, m_score, n_score, imp_score)
+            weighted = 0.35 * r_score + 0.25 * m_score + 0.20 * n_score + 0.20 * imp_score
+            multi_boost = 0.08 if ((r_score >= 0.4 or imp_score >= 0.45) and (m_score >= 0.45 or n_score >= 0.40)) else 0.0
+            composite = round(min(1.0, 0.55 * max_sig + 0.45 * weighted + multi_boost), 3)
             severity = _classify_severity(composite)
-            is_flagged = 1 if (composite >= 0.40 or r_score >= 0.45 or n_score >= 0.55) else 0
+            is_flagged = 1 if (composite >= 0.40 or r_score >= 0.45 or n_score >= 0.55 or imp_score >= 0.45) else 0
             if is_flagged:
                 flagged_count += 1
 
@@ -390,12 +410,15 @@ def run_detection_sync(job_id: str | None = None, db_path: Path | str = DEFAULT_
                     r_score,
                     m_score,
                     n_score,
+                    imp_score,
+                    imp_type,
                     composite,
                     severity,
                     is_flagged,
                     json.dumps(r_triggers),
                     json.dumps(m_reasons),
                     json.dumps(n_reasons),
+                    json.dumps(imp_reasons),
                     eid,
                 )
             )
@@ -404,9 +427,10 @@ def run_detection_sync(job_id: str | None = None, db_path: Path | str = DEFAULT_
             conn.executemany(
                 """
                 UPDATE normalized_events
-                SET rule_score=?, ml_score=?, nlp_score=?, composite_score=?,
-                    severity=?, is_flagged=?, rule_triggers_json=?,
-                    ml_reasons_json=?, nlp_reasons_json=?
+                SET rule_score=?, ml_score=?, nlp_score=?, impersonation_score=?,
+                    impersonation_type=?, composite_score=?, severity=?, is_flagged=?,
+                    rule_triggers_json=?, ml_reasons_json=?, nlp_reasons_json=?,
+                    impersonation_reasons_json=?
                 WHERE id=?
                 """,
                 updates,

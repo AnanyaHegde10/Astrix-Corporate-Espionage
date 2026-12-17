@@ -8,6 +8,8 @@ Network/Proxy flows, and File/Internal activity logs into a unified schema.
 from __future__ import annotations
 
 import csv
+from email.parser import Parser
+from email.policy import default as email_policy
 import hashlib
 import io
 import json
@@ -89,6 +91,15 @@ def _normalize_timestamp(value: Any) -> str:
 
 def _normalize_employee(raw: dict[str, Any]) -> str:
     """Extract and canonicalize employee identifier across varied log field names."""
+    # If sender is external and recipient is internal corporate email, attribute target internal employee
+    if not raw.get("employee") and not raw.get("user") and not raw.get("username"):
+        to_val = str(raw.get("to") or raw.get("recipients") or "").strip().lower()
+        from_val = str(raw.get("from") or raw.get("sender") or "").strip().lower()
+        if "@company.internal" in to_val and from_val and "@company.internal" not in from_val:
+            m_to = re.search(r"([a-z0-9._%+-]+)@company\.internal", to_val)
+            if m_to:
+                return m_to.group(1)
+
     for key in (
         "employee",
         "user",
@@ -120,7 +131,7 @@ def _infer_source_type(filename: str, sample_records: list[dict[str, Any]], expl
     if explicit and explicit in SOURCE_TYPES:
         return explicit
     fname = filename.lower()
-    if "email" in fname or "mail" in fname or "smtp" in fname:
+    if "email" in fname or "mail" in fname or "smtp" in fname or fname.endswith(".eml"):
         return "email"
     if "auth" in fname or "vpn" in fname or "login" in fname or "sso" in fname:
         return "auth_vpn"
@@ -166,6 +177,33 @@ def parse_raw_records(raw_bytes: bytes, filename: str) -> tuple[str, list[dict[s
         return "empty", []
 
     lower_name = filename.lower()
+    # 0. Try raw .eml / RFC-822 email message
+    if lower_name.endswith(".eml") or (
+        re.match(r"^(?:from|return-path|delivered-to|received|subject):", text, re.I) and not text.startswith("{")
+    ):
+        msg = Parser(policy=email_policy).parsestr(text)
+        if msg.get("From") or msg.get("Subject"):
+            body_part = ""
+            if msg.is_multipart():
+                for part in msg.walk():
+                    if part.get_content_type() == "text/plain":
+                        body_part += part.get_content() or ""
+            else:
+                body_part = msg.get_content() if hasattr(msg, "get_content") else str(msg.get_payload() or "")
+            return "eml", [
+                {
+                    "timestamp": msg.get("Date") or "",
+                    "from": msg.get("From") or "",
+                    "reply_to": msg.get("Reply-To") or "",
+                    "to": msg.get("To") or "",
+                    "subject": msg.get("Subject") or "",
+                    "auth_results": msg.get("Authentication-Results") or "",
+                    "body": str(body_part).strip(),
+                    "action": "email_received",
+                    "status": "delivered",
+                }
+            ]
+
     # 1. Try JSON array / object wrapper
     if lower_name.endswith(".json") or text.startswith("[") or text.startswith("{"):
         try:
@@ -297,10 +335,30 @@ def normalize_record(
     email_recipients = str(
         raw.get("recipients") or raw.get("to") or raw.get("recipient") or raw.get("email_recipients") or ""
     ).strip()
+    email_sender = str(
+        raw.get("email_sender") or raw.get("sender") or raw.get("from") or raw.get("from_email") or ""
+    ).strip()
+    email_display_name = str(
+        raw.get("email_display_name") or raw.get("display_name") or ""
+    ).strip()
+    email_reply_to = str(
+        raw.get("email_reply_to") or raw.get("reply_to") or ""
+    ).strip()
+    email_auth_results = str(
+        raw.get("email_auth_results") or raw.get("auth_results") or raw.get("authentication_results") or ""
+    ).strip()
+    for proto in ("spf", "dkim", "dmarc"):
+        pval = raw.get(proto) or raw.get(f"{proto}_status")
+        if pval and proto not in email_auth_results.lower():
+            email_auth_results = f"{email_auth_results}; {proto}={pval}".strip("; ")
 
     external_domain = str(raw.get("external_domain") or raw.get("domain") or "").strip().lower()
     if not external_domain:
-        if email_recipients:
+        if email_sender:
+            s_dom = _extract_domain(email_sender)
+            if s_dom and "company" not in s_dom and "acme" not in s_dom:
+                external_domain = s_dom
+        if not external_domain and email_recipients:
             for addr in re.split(r"[;,]", email_recipients):
                 dom = _extract_domain(addr)
                 if dom and "company" not in dom and "corp" not in dom and "acme" not in dom:
@@ -327,6 +385,10 @@ def normalize_record(
         "email_subject": email_subject,
         "email_body": email_body,
         "email_recipients": email_recipients,
+        "email_sender": email_sender,
+        "email_display_name": email_display_name,
+        "email_reply_to": email_reply_to,
+        "email_auth_results": email_auth_results,
         "url_or_path": url_or_path,
         "raw_json": json.dumps(raw, ensure_ascii=False),
     }
@@ -431,12 +493,14 @@ def ingest_file(
                 id, evidence_id, source_type, timestamp, employee, src_ip, dest_ip,
                 device_id, asset_name, asset_classification, action, status,
                 bytes_transferred, external_domain, email_subject, email_body,
-                email_recipients, url_or_path, raw_json
+                email_recipients, email_sender, email_display_name, email_reply_to,
+                email_auth_results, url_or_path, raw_json
             ) VALUES (
                 :id, :evidence_id, :source_type, :timestamp, :employee, :src_ip, :dest_ip,
                 :device_id, :asset_name, :asset_classification, :action, :status,
                 :bytes_transferred, :external_domain, :email_subject, :email_body,
-                :email_recipients, :url_or_path, :raw_json
+                :email_recipients, :email_sender, :email_display_name, :email_reply_to,
+                :email_auth_results, :url_or_path, :raw_json
             )
             """,
             normalized_rows,

@@ -159,6 +159,7 @@ def build_correlated_cases(db_path: Path | str = DEFAULT_DB_PATH) -> list[dict[s
                 stage_label, stage_order = STAGE_MAP.get(ev["source_type"], ("Activity", 99))
                 reasons = (
                     ev.get("rule_triggers", [])
+                    + ev.get("impersonation_reasons", [])
                     + ev.get("ml_reasons", [])
                     + ev.get("nlp_reasons", [])
                 )
@@ -179,9 +180,11 @@ def build_correlated_cases(db_path: Path | str = DEFAULT_DB_PATH) -> list[dict[s
                         "status": ev["status"],
                         "external_domain": ev.get("external_domain") or "",
                         "bytes_transferred": ev.get("bytes_transferred") or 0,
+                        "impersonation_type": ev.get("impersonation_type") or "NONE",
+                        "impersonation_score": ev.get("impersonation_score") or 0.0,
                         "composite_score": ev["composite_score"],
                         "severity": ev["severity"],
-                        "indicators": reasons[:5],
+                        "indicators": reasons[:6],
                     }
                 )
 

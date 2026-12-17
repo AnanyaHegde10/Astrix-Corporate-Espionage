@@ -56,6 +56,10 @@
             <span class="nav-icon">⇪</span>
             <span>1. Log Ingestion &amp; SHA-256</span>
           </button>
+          <button class="nav-item" data-view="emails">
+            <span class="nav-icon">✉</span>
+            <span>2. Email &amp; Impersonation</span>
+          </button>
           <button class="nav-item" data-view="cases">
             <span class="nav-icon">⛓</span>
             <span>3. Suspect Timeline &amp; Cases</span>
@@ -167,10 +171,12 @@
                 0 correlated leak cases
               </div>
             </article>
-            <article class="kpi-card kpi-email" data-kpi-action="email">
+            <article class="kpi-card kpi-email" data-kpi-action="emails">
               <div class="kpi-label">Flagged Emails</div>
               <div class="kpi-value" id="kpiFlaggedEmails">0</div>
-              <div class="kpi-sub">Phishing &amp; external forwards</div>
+              <div class="kpi-sub" id="kpiImpersonationSub">
+                0 impersonation attempts
+              </div>
             </article>
             <article class="kpi-card kpi-files" data-kpi-action="file_activity">
               <div class="kpi-label">Leaked / At-Risk Sales Files</div>
@@ -364,6 +370,237 @@
                   </tr>
                 </thead>
                 <tbody id="evidenceTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2.5: EMAIL & IMPERSONATION -->
+        <section id="view-emails" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2>2. Suspicious Email &amp; Impersonation Detection</h2>
+              <p class="muted">
+                Detects VIP/display-name spoofing, typosquatted &amp; homoglyph
+                domains, Reply-To hijacking, SPF/DKIM/DMARC failures, and BEC
+                phishing lures.
+              </p>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="kpi-card kpi-email">
+              <div class="kpi-label">Emails Analyzed</div>
+              <div class="kpi-value" id="emailKpiTotal">0</div>
+              <div class="kpi-sub">Across ingested mail &amp; .eml logs</div>
+            </article>
+            <article class="kpi-card kpi-alert">
+              <div class="kpi-label">Impersonation Attempts</div>
+              <div class="kpi-value" id="emailKpiImpersonation">0</div>
+              <div class="kpi-sub">Score &ge; 0.45 spoofing verdict</div>
+            </article>
+            <article class="kpi-card kpi-risk">
+              <div class="kpi-label">VIP / Display Spoofs</div>
+              <div class="kpi-value" id="emailKpiVipSpoof">0</div>
+              <div class="kpi-sub">Executive &amp; IT/HR impersonation</div>
+            </article>
+            <article class="kpi-card kpi-files">
+              <div class="kpi-label">SPF / DKIM / DMARC Fails</div>
+              <div class="kpi-value" id="emailKpiAuthFail">0</div>
+              <div class="kpi-sub">Header authentication mismatches</div>
+            </article>
+          </div>
+
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <h3>Interactive Email &amp; Impersonation Analyzer</h3>
+                <span class="badge badge-purple">Live Detector</span>
+              </div>
+
+              <div class="preset-row">
+                <span class="muted" style="font-size: 12px"
+                  >Quick presets:</span
+                >
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  data-email-preset="ceo_bec"
+                >
+                  CEO Wire BEC
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  data-email-preset="homoglyph"
+                >
+                  Homoglyph Spoof
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  data-email-preset="it_phish"
+                >
+                  IT Lookalike Phish
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  data-email-preset="clean"
+                >
+                  Legit Internal
+                </button>
+              </div>
+
+              <form
+                id="emailAnalyzerForm"
+                class="upload-form"
+                style="margin-top: 10px"
+              >
+                <div class="grid-two">
+                  <div>
+                    <label class="field-label" for="eaSender"
+                      >Sender / From Header</label
+                    >
+                    <input
+                      id="eaSender"
+                      class="input-control"
+                      placeholder="e.g. Sarah Jenkins <sarah.jenkins@c0mpany-corp.com>"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label class="field-label" for="eaDisplayName"
+                      >Display Name (optional)</label
+                    >
+                    <input
+                      id="eaDisplayName"
+                      class="input-control"
+                      placeholder="e.g. Sarah Jenkins (CEO)"
+                    />
+                  </div>
+                </div>
+
+                <div class="grid-two">
+                  <div>
+                    <label class="field-label" for="eaReplyTo"
+                      >Reply-To Address</label
+                    >
+                    <input
+                      id="eaReplyTo"
+                      class="input-control"
+                      placeholder="e.g. ceo.urgent99@proton.me"
+                    />
+                  </div>
+                  <div>
+                    <label class="field-label" for="eaAuth"
+                      >SPF / DKIM / DMARC Results</label
+                    >
+                    <input
+                      id="eaAuth"
+                      class="input-control"
+                      placeholder="spf=fail; dkim=none; dmarc=fail"
+                    />
+                  </div>
+                </div>
+
+                <div class="grid-two">
+                  <div>
+                    <label class="field-label" for="eaRecipients"
+                      >Recipient(s)</label
+                    >
+                    <input
+                      id="eaRecipients"
+                      class="input-control"
+                      placeholder="d.park@company.internal"
+                    />
+                  </div>
+                  <div>
+                    <label class="field-label" for="eaAttachment"
+                      >Attachment / URL</label
+                    >
+                    <input
+                      id="eaAttachment"
+                      class="input-control"
+                      placeholder="wire_instructions.html or https://..."
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label class="field-label" for="eaSubject">Subject</label>
+                  <input
+                    id="eaSubject"
+                    class="input-control"
+                    placeholder="Urgent: Wire transfer & payroll update"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label class="field-label" for="eaBody">Email Body</label>
+                  <textarea
+                    id="eaBody"
+                    class="input-control"
+                    rows="3"
+                    placeholder="Paste email content to score NLP & BEC impersonation signals..."
+                  ></textarea>
+                </div>
+
+                <div
+                  class="form-row"
+                  style="align-items: center; justify-content: space-between"
+                >
+                  <label class="toggle-inline">
+                    <input type="checkbox" id="eaSaveToCase" />
+                    <span>Save &amp; correlate into investigation</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary">
+                    Analyze Email &amp; Impersonation
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Diagnostic Verdict &amp; Check Breakdown</h3>
+                <span class="badge badge-info" id="eaVerdictBadge"
+                  >AWAITING INPUT</span
+                >
+              </div>
+              <div id="eaResultContainer" class="ea-result">
+                <div class="muted">
+                  Select a preset or submit an email on the left to inspect
+                  domain typosquatting, homoglyph characters, display-name
+                  spoofing, Reply-To hijacking, and SPF/DKIM/DMARC alignment.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Ingested Email Threat &amp; Impersonation Log</h3>
+              <span class="badge badge-info" id="emailTableCount"
+                >0 emails</span
+              >
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Sender / Display Name</th>
+                    <th>Reply-To</th>
+                    <th>Auth (SPF/DKIM/DMARC)</th>
+                    <th>Subject &amp; Target</th>
+                    <th>Impersonation Type</th>
+                    <th>Imp. Score</th>
+                    <th>Severity</th>
+                  </tr>
+                </thead>
+                <tbody id="emailImpersonationBody"></tbody>
               </table>
             </div>
           </div>

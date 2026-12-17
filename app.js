@@ -4,11 +4,55 @@ const state = {
   activeView: "overview",
   dashboard: null,
   evidence: { files: [], audit_trail: [] },
+  emailReport: { summary: {}, emails: [] },
   activeCaseId: null,
   activeCase: null,
   explorerEvents: [],
   selectedFiles: [],
   pollingTimer: null,
+};
+
+const EMAIL_PRESETS = {
+  ceo_bec: {
+    sender: "Sarah Jenkins (CEO) <sarah.jenkins@c0mpany-corp.com>",
+    display_name: "Sarah Jenkins (CEO)",
+    reply_to: "ceo.urgent99@proton.me",
+    auth_results: "spf=fail; dkim=none; dmarc=fail",
+    recipients: "d.park@company.internal",
+    attachment: "wire_instructions.html",
+    subject: "Confidential Task: Urgent Wire Transfer & Payroll W-2 Export",
+    body: "Hi, I am in a board meeting—keep this discreet and do not call. Process an urgent wire transfer of $48,500 and reply with the payroll W-2 archive ASAP.",
+  },
+  homoglyph: {
+    sender: "David Alvarez <david.alvarez@compаny.internal>",
+    display_name: "David Alvarez (CFO)",
+    reply_to: "finance-audit@gmx.com",
+    auth_results: "spf=softfail; dkim=fail; dmarc=fail",
+    recipients: "accounting@company.internal",
+    attachment: "Q4_Invoice_Update.xlsm",
+    subject: "Urgent: Updated Bank Account Routing for Vendor Payment",
+    body: "Please update the SWIFT and IBAN routing number immediately before end of day.",
+  },
+  it_phish: {
+    sender: "IT Security Desk <it-alert@secure-sso-verify.com>",
+    display_name: "IT Security Desk",
+    reply_to: "reset-desk@helpdesk-verify.net",
+    auth_results: "spf=fail; dkim=fail; dmarc=fail",
+    recipients: "e.chen@company.internal",
+    attachment: "https://secure-sso-verify.com/login-reset",
+    subject: "URGENT: Your Corporate Password Reset Expires Immediately",
+    body: "Action required: your MFA token is suspended. Verify your corporate credentials now at https://secure-sso-verify.com/login-reset to avoid lockout.",
+  },
+  clean: {
+    sender: "Ananya Patel <a.patel@company.internal>",
+    display_name: "Ananya Patel",
+    reply_to: "a.patel@company.internal",
+    auth_results: "spf=pass; dkim=pass; dmarc=pass",
+    recipients: "team-ops@company.internal",
+    attachment: "",
+    subject: "Sprint planning agenda for Thursday",
+    body: "Hi team, please review the sprint notes before 2pm.",
+  },
 };
 
 const SOURCE_LABELS = {
@@ -70,6 +114,7 @@ function switchView(viewName) {
   document.getElementById("sidebar").classList.remove("open");
 
   if (viewName === "ingest") loadEvidence();
+  if (viewName === "emails") loadEmailReport();
   if (viewName === "explorer") loadExplorer();
   if (viewName === "cases" && state.activeCaseId)
     loadCaseDetail(state.activeCaseId);
@@ -79,14 +124,17 @@ function switchView(viewName) {
 
 async function refreshAll() {
   try {
-    const [dash, evData] = await Promise.all([
+    const [dash, evData, emailRep] = await Promise.all([
       apiFetch("/api/dashboard"),
       apiFetch("/api/evidence"),
+      apiFetch("/api/emails/suspicious"),
     ]);
     state.dashboard = dash;
     state.evidence = evData;
+    state.emailReport = emailRep;
     renderDashboard();
     renderEvidence();
+    renderEmailReport();
     renderCaseList();
 
     if (dash.cases && dash.cases.length > 0) {
@@ -119,6 +167,8 @@ function renderDashboard() {
     `${k.total_events} total normalized events`;
   document.getElementById("kpiCasesSub").textContent =
     `${k.correlated_cases} correlated leak cases`;
+  document.getElementById("kpiImpersonationSub").textContent =
+    `${k.impersonation_attempts || 0} impersonation attempts`;
   document.getElementById("kpiIntegritySub").textContent =
     `${k.verified_evidence_files}/${k.evidence_files} evidence files verified`;
 
@@ -653,6 +703,10 @@ function openEventModal(ev) {
   const nlp =
     (ev.nlp_reasons || []).map((r) => `<li>${escapeHtml(r)}</li>`).join("") ||
     "<li class='muted'>No suspicious text markers</li>";
+  const imp =
+    (ev.impersonation_reasons || [])
+      .map((r) => `<li>${escapeHtml(r)}</li>`)
+      .join("") || "<li class='muted'>No impersonation signals</li>";
 
   document.getElementById("modalBody").innerHTML = `
     <div class="grid-two">
@@ -673,12 +727,13 @@ function openEventModal(ev) {
         <div class="sub-heading">Detection Engine Scores</div>
         <div style="font-size:13px">
           <div><strong>Rule Score:</strong> ${ev.rule_score}<ul>${rules}</ul></div>
+          <div><strong>Impersonation Score:</strong> ${ev.impersonation_score || 0} (${escapeHtml(ev.impersonation_type || "NONE")})<ul>${imp}</ul></div>
           <div><strong>ML Behavioral Score:</strong> ${ev.ml_score}<ul>${ml}</ul></div>
           <div><strong>NLP Phishing/Leak Score:</strong> ${ev.nlp_score}<ul>${nlp}</ul></div>
         </div>
       </div>
     </div>
-    ${ev.email_subject ? `<div><div class="sub-heading">Email Content</div><div class="verify-box"><strong>${escapeHtml(ev.email_subject)}</strong><p style="margin:6px 0 0">${escapeHtml(ev.email_body)}</p></div></div>` : ""}
+    ${ev.email_subject || ev.email_sender ? `<div><div class="sub-heading">Email Headers &amp; Content</div><div class="verify-box"><div><strong>From:</strong> <span class="mono">${escapeHtml(ev.email_sender || ev.employee)}</span> ${ev.email_display_name ? `(${escapeHtml(ev.email_display_name)})` : ""}</div><div><strong>Reply-To:</strong> <span class="mono">${escapeHtml(ev.email_reply_to || "-")}</span> | <strong>Auth:</strong> <span class="mono">${escapeHtml(ev.email_auth_results || "-")}</span></div><div style="margin-top:6px"><strong>${escapeHtml(ev.email_subject)}</strong></div><p style="margin:4px 0 0">${escapeHtml(ev.email_body)}</p></div></div>` : ""}
     <div>
       <div class="sub-heading">Raw Log Record</div>
       <pre class="code-pre">${escapeHtml(JSON.stringify(ev.raw || {}, null, 2))}</pre>
@@ -725,6 +780,10 @@ function bindEvents() {
         switchView("cases");
         return;
       }
+      if (act === "emails") {
+        switchView("emails");
+        return;
+      }
       if (act === "flagged") {
         document.getElementById("explorerSource").value = "all";
         document.getElementById("explorerFlaggedOnly").checked = true;
@@ -735,6 +794,16 @@ function bindEvents() {
       switchView("explorer");
     });
   });
+
+  // Email & Impersonation presets & analyzer
+  document.querySelectorAll("[data-email-preset]").forEach((btn) => {
+    btn.addEventListener("click", () =>
+      applyEmailPreset(btn.dataset.emailPreset),
+    );
+  });
+  document
+    .getElementById("emailAnalyzerForm")
+    .addEventListener("submit", submitEmailAnalyzer);
 
   // Mobile sidebar
   document.getElementById("menuToggleBtn").addEventListener("click", () => {
@@ -833,6 +902,173 @@ function bindEvents() {
     .addEventListener("click", () => {
       document.getElementById("reportModal").classList.add("hidden");
     });
+}
+
+/* ---------------- Part 2.5: Email & Impersonation ---------------- */
+
+async function loadEmailReport() {
+  state.emailReport = await apiFetch("/api/emails/suspicious");
+  renderEmailReport();
+}
+
+function renderEmailReport() {
+  const { summary = {}, emails = [] } = state.emailReport || {};
+  document.getElementById("emailKpiTotal").textContent =
+    summary.total_emails || 0;
+  document.getElementById("emailKpiImpersonation").textContent =
+    summary.impersonation_attempts || 0;
+  document.getElementById("emailKpiVipSpoof").textContent =
+    summary.vip_spoofs || 0;
+  document.getElementById("emailKpiAuthFail").textContent =
+    summary.auth_failures || 0;
+  document.getElementById("emailTableCount").textContent =
+    `${emails.length} emails`;
+
+  const tbody = document.getElementById("emailImpersonationBody");
+  if (!emails.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="muted">No email logs ingested yet. Load demo logs or analyze an email above.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = emails
+    .map((ev) => {
+      const impScore = Number(ev.impersonation_score || 0).toFixed(2);
+      const impType = ev.impersonation_type || "NONE";
+      const senderLabel = ev.email_sender || ev.employee || "-";
+      const disp = ev.email_display_name
+        ? `<div class="muted" style="font-size:11.5px">Display: ${escapeHtml(ev.email_display_name)}</div>`
+        : "";
+      return `
+        <tr class="clickable" data-email-row-id="${escapeHtml(ev.id)}">
+          <td class="mono" style="font-size:12px">${escapeHtml(ev.timestamp)}</td>
+          <td>
+            <div class="mono" style="font-size:12px">${escapeHtml(senderLabel)}</div>
+            ${disp}
+          </td>
+          <td class="mono" style="font-size:12px">${escapeHtml(ev.email_reply_to || "-")}</td>
+          <td class="mono" style="font-size:11.5px">${escapeHtml(ev.email_auth_results || "-")}</td>
+          <td>
+            <div><strong>${escapeHtml(ev.email_subject || "-")}</strong></div>
+            <div class="muted" style="font-size:11.5px">To: ${escapeHtml(ev.email_recipients || "-")}</div>
+          </td>
+          <td><span class="badge ${impType === "NONE" ? "badge-LOW" : "badge-HIGH"}">${escapeHtml(impType)}</span></td>
+          <td class="mono"><strong>${impScore}</strong></td>
+          <td><span class="badge badge-${escapeHtml(ev.severity)}">${escapeHtml(ev.severity)}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-email-row-id]").forEach((row) => {
+    row.addEventListener("click", () => {
+      const ev = emails.find((x) => x.id === row.dataset.emailRowId);
+      if (ev) openEventModal(ev);
+    });
+  });
+}
+
+function applyEmailPreset(key) {
+  const p = EMAIL_PRESETS[key];
+  if (!p) return;
+  document.getElementById("eaSender").value = p.sender;
+  document.getElementById("eaDisplayName").value = p.display_name;
+  document.getElementById("eaReplyTo").value = p.reply_to;
+  document.getElementById("eaAuth").value = p.auth_results;
+  document.getElementById("eaRecipients").value = p.recipients;
+  document.getElementById("eaAttachment").value = p.attachment;
+  document.getElementById("eaSubject").value = p.subject;
+  document.getElementById("eaBody").value = p.body;
+}
+
+async function submitEmailAnalyzer(e) {
+  e.preventDefault();
+  const attachmentVal = document.getElementById("eaAttachment").value.trim();
+  const isUrl = /^https?:\/\//i.test(attachmentVal);
+
+  const payload = {
+    sender: document.getElementById("eaSender").value.trim(),
+    display_name: document.getElementById("eaDisplayName").value.trim(),
+    reply_to: document.getElementById("eaReplyTo").value.trim(),
+    auth_results: document.getElementById("eaAuth").value.trim(),
+    recipients: document.getElementById("eaRecipients").value.trim(),
+    url: isUrl ? attachmentVal : "",
+    attachment: isUrl ? "" : attachmentVal,
+    subject: document.getElementById("eaSubject").value.trim(),
+    body: document.getElementById("eaBody").value.trim(),
+    save: document.getElementById("eaSaveToCase").checked,
+  };
+
+  try {
+    const res = await apiFetch("/api/emails/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const badge = document.getElementById("eaVerdictBadge");
+    badge.textContent = `${res.verdict} (${res.impersonation_score})`;
+    badge.className = `badge ${
+      res.verdict === "IMPERSONATION_DETECTED"
+        ? "badge-CRITICAL"
+        : res.verdict === "SUSPICIOUS"
+          ? "badge-HIGH"
+          : "badge-LOW"
+    }`;
+
+    const checkEntries = [
+      ["Unicode / Punycode Homoglyph", res.checks?.homoglyph],
+      ["Lookalike / Typosquat Domain", res.checks?.lookalike_domain],
+      ["Display Name / VIP Spoof", res.checks?.display_name_spoof],
+      ["Reply-To Mismatch", res.checks?.reply_to_mismatch],
+      ["SPF / DKIM / DMARC Auth", res.checks?.email_auth],
+      ["BEC / Phishing Content & Links", res.checks?.content_and_links],
+    ];
+
+    const reasonsHtml = (res.impersonation_reasons || []).concat(
+      res.nlp_reasons || [],
+    );
+    document.getElementById("eaResultContainer").innerHTML = `
+      <div class="verify-box">
+        <div><strong>Primary Classification:</strong> <span class="badge badge-purple">${escapeHtml(res.impersonation_type)}</span></div>
+        <div style="margin-top:6px">
+          <strong>Impersonation Score:</strong> <span class="mono">${res.impersonation_score}</span> |
+          <strong>NLP Phishing Score:</strong> <span class="mono">${res.nlp_score}</span> |
+          <strong>Combined Risk:</strong> <span class="mono">${res.combined_email_risk}</span>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:4px">
+          Parsed Sender: <span class="mono">${escapeHtml(res.sender_address || "-")}</span> | Domain: <span class="mono">${escapeHtml(res.sender_domain || "-")}</span>
+        </div>
+      </div>
+
+      <div class="check-grid">
+        ${checkEntries
+          .map(
+            ([label, info]) => `
+            <div class="check-card ${info?.flagged ? "flagged" : ""}">
+              <div style="font-weight:700;margin-bottom:3px">${info?.flagged ? "⚠" : "✓"} ${escapeHtml(label)}</div>
+              <div class="muted">${escapeHtml(info?.detail || "")}</div>
+            </div>
+          `,
+          )
+          .join("")}
+      </div>
+
+      ${
+        reasonsHtml.length
+          ? `<div><div class="sub-heading">Detected Indicators</div><ul style="margin:0;padding-left:18px;font-size:12.5px">${reasonsHtml
+              .map((r) => `<li>${escapeHtml(r)}</li>`)
+              .join("")}</ul></div>`
+          : ""
+      }
+    `;
+
+    if (res.saved_job) {
+      showToast("Email ingested and correlated into active investigation!");
+      await refreshAll();
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
