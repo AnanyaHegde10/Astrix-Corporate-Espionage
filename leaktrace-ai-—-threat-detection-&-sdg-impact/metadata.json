@@ -1,0 +1,6 @@
+{
+  "name": "LEAKTRACE AI — Threat Detection & SDG Impact",
+  "description": "Beginner-friendly cybersecurity threat detection platform protecting critical infrastructure through employee activity analysis and phishing detection aligned with UN SDGs 6, 9, and 12.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
